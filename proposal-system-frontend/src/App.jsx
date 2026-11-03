@@ -3,7 +3,7 @@ import { LogOut, User, LayoutDashboard, ShieldCheck, GraduationCap, Building2 } 
 import StudentPanel from './StudentPanel';
 import AdminPanel from './AdminPanel';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api';
+const API_BASE_URL = 'https://minor-project-cse-backend.onrender.com' || 'http://localhost:5000/api';
 
 export default function App() {
   const [currentRoute, setCurrentRoute] = useState('login');
