@@ -10,14 +10,44 @@ dotenv.config();
 const fastify = Fastify({ logger: true });
 const { Pool } = pg;
 
+// Enforce required production environment variables
+if (!process.env.DATABASE_URL) {
+  console.error('FATAL: DATABASE_URL is missing in environment variables.');
+  process.exit(1);
+}
+if (!process.env.JWT_SECRET) {
+  console.error('FATAL: JWT_SECRET is missing in environment variables.');
+  process.exit(1);
+}
+
+// PostgreSQL Connection Pool
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: { rejectUnauthorized: false }
 });
 
-fastify.register(cors, { origin: '*' });
+// Configure CORS for local development + production frontend domain
+const allowedOrigins = [
+  process.env.CLIENT_URL,
+  'http://localhost:5173',
+  'http://localhost:3000'
+].filter(Boolean);
+
+fastify.register(cors, {
+  origin: (origin, cb) => {
+    // Allow requests with no origin (e.g., mobile apps, Postman, server-to-server)
+    if (!origin || allowedOrigins.includes(origin)) {
+      cb(null, true);
+      return;
+    }
+    cb(new Error("Not allowed by CORS policy"), false);
+  },
+  credentials: true
+});
+
 fastify.register(jwt, { secret: process.env.JWT_SECRET });
 
+// Middleware: Authenticate JWT Token
 fastify.decorate("authenticate", async function (request, reply) {
   try {
     await request.jwtVerify();
@@ -26,18 +56,24 @@ fastify.decorate("authenticate", async function (request, reply) {
   }
 });
 
-// -------------------------------------------------------------
-// AUTHENTICATION & USER MANAGEMENT
-// -------------------------------------------------------------
+// Health Check
+fastify.get('/api/health', async (request, reply) => {
+  try {
+    const result = await pool.query('SELECT NOW()');
+    return { status: 'ok', dbTimestamp: result.rows[0].now };
+  } catch (err) {
+    reply.status(500).send({ status: 'error', message: err.message });
+  }
+});
 
-// Public Registration (Restricted to Students and exactly arun@pec.edu.in)
+// --- AUTHENTICATION ROUTES ---
+
 fastify.post('/api/auth/register', async (request, reply) => {
   const { email, password, full_name, role, student_id } = request.body;
   if (!email || !password || !full_name) return reply.status(400).send({ error: 'Missing required fields' });
 
   const assignedRole = role || 'student';
 
-  // SECURITY CHECKS
   if (assignedRole === 'level_1' && email !== 'arun@pec.edu.in') {
     return reply.status(403).send({ error: 'Unauthorized: Only arun@pec.edu.in can register as Department Head.' });
   }
@@ -65,7 +101,6 @@ fastify.post('/api/auth/register', async (request, reply) => {
   }
 });
 
-// Login
 fastify.post('/api/auth/login', async (request, reply) => {
   const { email, password } = request.body;
   if (!email || !password) return reply.status(400).send({ error: 'Email and password required' });
@@ -89,7 +124,6 @@ fastify.post('/api/auth/login', async (request, reply) => {
   }
 });
 
-// L1 Admin: Create Level 2 / Level 3 Faculty
 fastify.post('/api/admin/faculty', { preHandler: [fastify.authenticate] }, async (request, reply) => {
   if (request.user.role !== 'level_1') return reply.status(403).send({ error: 'Only Level 1 can create faculty.' });
 
@@ -109,7 +143,6 @@ fastify.post('/api/admin/faculty', { preHandler: [fastify.authenticate] }, async
   }
 });
 
-// Fetch all Faculty List for Dropdowns
 fastify.get('/api/faculty', { preHandler: [fastify.authenticate] }, async (request, reply) => {
   try {
     const result = await pool.query(`SELECT id, full_name, email, role FROM users WHERE role IN ('level_2', 'level_3')`);
@@ -119,9 +152,7 @@ fastify.get('/api/faculty', { preHandler: [fastify.authenticate] }, async (reque
   }
 });
 
-// -------------------------------------------------------------
-// PROPOSALS & ASSIGNMENTS
-// -------------------------------------------------------------
+// --- PROPOSAL MANAGEMENT ROUTES ---
 
 fastify.post('/api/proposals', { preHandler: [fastify.authenticate] }, async (request, reply) => {
   const { title, domain, abstract, methodology, expected_outcomes, references_text, type, group_members } = request.body;
@@ -170,10 +201,9 @@ fastify.get('/api/proposals', { preHandler: [fastify.authenticate] }, async (req
   }
 });
 
-// Refined Dynamic Assignment Logic
 fastify.post('/api/proposals/:id/assign', { preHandler: [fastify.authenticate] }, async (request, reply) => {
   const proposalId = request.params.id;
-  const { assigned_to_email } = request.body; // target_role removed - auto-detected
+  const { assigned_to_email } = request.body;
 
   if (request.user.role === 'student' || request.user.role === 'level_3') {
     return reply.status(403).send({ error: 'Forbidden privileges' });
@@ -258,8 +288,9 @@ fastify.patch('/api/proposals/:id/status', { preHandler: [fastify.authenticate] 
 const start = async () => {
   try {
     await fastify.listen({ port: Number(process.env.PORT || 5000), host: '0.0.0.0' });
-    console.log(`🚀 API running`);
+    console.log(`🚀 Fastify backend running on port ${process.env.PORT || 5000}`);
   } catch (err) {
+    fastify.log.error(err);
     process.exit(1);
   }
 };
